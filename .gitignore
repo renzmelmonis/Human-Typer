@@ -6,3 +6,7 @@ __pycache__/
 .DS_Store
 .env
 *.log
+
+build/
+Distributions/*
+*.spec

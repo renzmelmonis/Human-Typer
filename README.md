@@ -1,29 +1,78 @@
-# Auto Typer
+# Seigyo
 
-Auto Typer is a small Tkinter desktop app that sends text to the active window with human-like timing. It keeps outgoing key actions in FIFO order, then adds natural pacing through pauses, false starts, and typo corrections.
+**Human cadence. Precise control.**
+
+Seigyo is a focused macOS desktop utility that sends a script to the active window with human-like timing. It preserves FIFO key order while adding adjustable pace, thinking pauses, false starts, and typo corrections.
+
+The name comes from 制御 (*seigyo*): control, regulation, or governing a system. Sei, the minimal keycap-shaped control spirit, gives the app a calm visual and audio identity built around deliberate rhythm.
 
 ## Features
 
-- Editable script panel with file loading and sample reset
-- FIFO key-action queue for characters, enter, tab, backspace, and corrections
+- Editable script workspace with file loading and a built-in sample
+- FIFO queue for characters, Enter, Tab, Backspace, and corrections
 - Live words-per-minute control while typing
 - Optional thinking pauses, false starts, and typo corrections
 - Start delay, progress tracking, pause/resume, and stop controls
-- Local-only desktop app with no network calls
+- Cinematic control-core boot sequence and animated mascot states
+- Layered original stereo cues for boot, begin, pause, resume, stop, and completion
+- Configurable global shortcuts for Start, Pause, Resume, Stop, and Show Seigyo
+- Local-only operation with no application network calls
+- Reproducible macOS `.app` packaging
 
-## Requirements
+## Run from source
 
-- Python 3.11 or newer
-- Tkinter
-- pyautogui
+Requirements: Python 3.11 or newer, Tkinter, and macOS Accessibility permission for the terminal or application sending keystrokes.
 
-## Queue Model
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python src/seigyo.py
+```
 
-Auto Typer turns typing work into ordered key actions. Each character or correction enters the queue in the order it should happen, and the sender drains that queue one action at a time. This keeps the visible output consistent even when the app inserts pauses, backspaces, and retyped text.
+Seigyo sends real keystrokes to whichever window has focus after the configured delay. PyAutoGUI's fail-safe remains enabled: move the pointer to a screen corner to interrupt automation.
 
-## Safety Notes
+## Global shortcuts
 
-Auto Typer sends real keystrokes to whichever window currently has focus. PyAutoGUI fail-safe remains enabled, so moving the mouse pointer to a screen corner can interrupt automation.
+Choose **Shortcuts…** in the header to record custom bindings. Each shortcut must be unique and include Control, Option, or Command; Shift can be added as an extra modifier. On macOS, Seigyo uses native AppKit key monitors and dispatches actions safely back to the UI thread. Defaults:
+
+- Start: `⌃⌥S`
+- Pause: `⌃⌥P`
+- Resume: `⌃⌥R`
+- Stop: `⌃⌥X`
+- Show Seigyo: `⌃⌥O`
+
+Bindings remain active while another application has focus and are restored at launch. On macOS they are saved to `~/Library/Application Support/Seigyo/settings.json`. Global key monitoring uses the same macOS Accessibility permission required for typing control.
+
+## Build the macOS app
+
+```bash
+.venv/bin/python -m pip install -r requirements-dev.txt
+./tools/build_macos_app.sh
+```
+
+The sole runtime export is written to `Distributions/Seigyo.app`. No ZIP, loose executable, source file, or duplicate PyInstaller directory is placed beside it.
+
+The Python file under `src/` is the maintainable source used to rebuild or modify Seigyo. It is not needed by someone who only runs the packaged application.
+
+## Test
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+## Project map
+
+```text
+src/seigyo.py          maintainable application and typing-engine source
+assets/branding/       original ImageGen mascot master
+assets/icons/          runtime PNG and macOS ICNS assets
+assets/sounds/         generated cinematic stereo cues
+docs/BRAND.md          name, mascot, theme, motion, and sound rationale
+docs/archive/          useful pre-rebrand reference material
+tools/                 reproducible asset and macOS build tools
+tests/                 core queue and file-loading checks
+Distributions/         contains only the exported Seigyo.app
+```
 
 ## License
 
