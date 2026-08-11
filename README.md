@@ -52,7 +52,7 @@ Bindings remain active while another application has focus and are restored at l
 
 The sole runtime export is written to `Distributions/Seigyo.app`. No ZIP, loose executable, source file, or duplicate PyInstaller directory is placed beside it.
 
-The Python file under `src/` is the maintainable source used to rebuild or modify Seigyo. It is not needed by someone who only runs the packaged application.
+The Python modules under `src/` are the maintainable source used to rebuild or modify Seigyo. They are not needed by someone who only runs the packaged application.
 
 ## Test
 
@@ -63,7 +63,11 @@ The Python file under `src/` is the maintainable source used to rebuild or modif
 ## Project map
 
 ```text
-src/seigyo.py          maintainable application and typing-engine source
+src/seigyo.py          application UI and executable entrypoint
+src/seigyo_config.py   identity, defaults, and resource lookup
+src/seigyo_engine.py   FIFO typing and human-cadence engine
+src/seigyo_shortcuts.py persistent global shortcut subsystem
+src/seigyo_visuals.py  mascot, animation, signal, and sound components
 assets/branding/       original ImageGen mascot master
 assets/icons/          runtime PNG and macOS ICNS assets
 assets/sounds/         generated cinematic stereo cues

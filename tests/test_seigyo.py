@@ -9,6 +9,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 import seigyo
+import seigyo_engine
 
 
 class FakePyAutoGUI:
@@ -66,8 +67,8 @@ class SeigyoTests(unittest.TestCase):
 
     def test_fifo_sender_keeps_character_order(self) -> None:
         fake = FakePyAutoGUI()
-        original = seigyo.pyautogui
-        seigyo.pyautogui = fake
+        original = seigyo_engine.pyautogui
+        seigyo_engine.pyautogui = fake
         try:
             typer = seigyo.HumanTyper(
                 "Ab\n",
@@ -82,7 +83,7 @@ class SeigyoTests(unittest.TestCase):
             )
             typer.run()
         finally:
-            seigyo.pyautogui = original
+            seigyo_engine.pyautogui = original
 
         self.assertEqual(
             fake.actions,
