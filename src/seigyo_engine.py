@@ -5,6 +5,7 @@ from __future__ import annotations
 import queue
 import random
 import string
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -17,14 +18,47 @@ except ImportError:  # pragma: no cover - runtime dependency
     pyautogui = None
 
 from seigyo_config import DEFAULT_SCRIPT
+from seigyo_actions import ActionKind, CompiledScript, PlaybackMode, compile_action_script
 
 def clamp(n: float, lo: float, hi: float) -> float:
     return lo if n < lo else hi if n > hi else n
 
 
+def macos_accessibility_is_trusted(*, prompt: bool = False) -> bool:
+    """Return whether this process may post keyboard events on macOS."""
+    if sys.platform != "darwin":
+        return True
+
+    try:
+        from ApplicationServices import (
+            AXIsProcessTrusted,
+            AXIsProcessTrustedWithOptions,
+            kAXTrustedCheckOptionPrompt,
+        )
+    except ImportError:
+        # PyAutoGUI will report its own backend error if Quartz is unavailable.
+        return True
+
+    if prompt:
+        return bool(
+            AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True})
+        )
+    return bool(AXIsProcessTrusted())
+
+
 def ensure_pyautogui_ready() -> None:
     if pyautogui is None:
         raise RuntimeError("pyautogui is required. Install with: pip install pyautogui")
+    if not macos_accessibility_is_trusted(prompt=False):
+        raise RuntimeError(
+            "macOS is not recognizing this build's Accessibility permission.\n\n"
+            "If Seigyo already appears enabled, that switch belongs to an older "
+            "build. Quit Seigyo, remove the existing Seigyo entry with the minus "
+            "button, then add the current Seigyo.app from the Distributions folder "
+            "and enable it. Reopen Seigyo afterward.\n\n"
+            "This build now uses a stable identity, so this refresh should only be "
+            "needed once."
+        )
     pyautogui.FAILSAFE = True
     pyautogui.PAUSE = 0.0
 
@@ -43,6 +77,10 @@ class Settings:
     delayed_fix_chance: float = 0.55     # of typos: fix later vs immediate
     seed: int | None = None
     start_delay: float = 2            # delay in seconds before typing starts
+    false_starts: tuple[str, ...] = (
+        "uh", "wait", "okay", "so", "actually", "maybe", "no", "hmm",
+        "listen", "look", "hold on", "just", "fine",
+    )
 
 
 @dataclass(frozen=True)
@@ -56,6 +94,8 @@ class HumanTyper:
         self,
         script: str,
         settings: Settings,
+        compiled_script: CompiledScript | None = None,
+        playback_mode: PlaybackMode = PlaybackMode.GENERATED_ACTIONS,
         pause_event: threading.Event | None = None,
         stop_event: threading.Event | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
@@ -63,7 +103,9 @@ class HumanTyper:
     ):
         ensure_pyautogui_ready()
 
-        self.script = script
+        self.compiled_script = compiled_script or compile_action_script(script, settings.max_pause)
+        self.script = self.compiled_script.canonical_text
+        self.playback_mode = playback_mode
         self.s = settings
         self.pause_event = pause_event
         self.stop_event = stop_event
@@ -85,10 +127,7 @@ class HumanTyper:
         # Base delay per character derived from WPM (approx 5 chars per word)
         self.base_char_delay = 60.0 / (max(1, self.s.wpm) * 5)
 
-        self.false_starts = [
-            "uh", "wait", "okay", "so", "actually", "maybe", "no", "hmm",
-            "listen", "look", "hold on", "just", "fine"
-        ]
+        self.false_starts = list(self.s.false_starts)
 
     def _send_char(self, c: str) -> None:
         self.key_actions.put(KeyAction("char", c))
@@ -135,10 +174,17 @@ class HumanTyper:
         if self.stop_event is not None and self.stop_event.is_set():
             raise StopTyping()
 
-    def _block_if_paused(self) -> None:
+    def _wait_while_paused(self) -> bool:
+        was_paused = False
         while self.pause_event is not None and self.pause_event.is_set():
+            was_paused = True
             self._check_stop()
             time.sleep(0.05)
+        return was_paused
+
+    def _block_if_paused(self) -> None:
+        if self._wait_while_paused() and self.s.start_delay > 0:
+            self._countdown(self.s.start_delay)
 
     def _wait(self, seconds: float) -> None:
         remaining = max(0.0, seconds)
@@ -173,7 +219,11 @@ class HumanTyper:
 
         while remaining > 0:
             self._check_stop()
-            self._block_if_paused()
+            # A pause during either the initial or resume countdown arms a fresh
+            # full delay. This gives the user the same focus-switching window
+            # every time typing is resumed.
+            if self._wait_while_paused():
+                remaining = max(0.0, seconds)
             if self.countdown_callback is not None:
                 self.countdown_callback(remaining)
             step = min(0.1, remaining)
@@ -212,13 +262,29 @@ class HumanTyper:
         if random.random() < 0.01:
             self._sleep(random.uniform(6.0, self.s.max_pause))
 
-    def _type_char(self, c: str) -> None:
+    def _type_char(
+        self,
+        c: str,
+        *,
+        cadence_factor: float = 1.0,
+        allow_thinking: bool = True,
+        fixed_cadence: bool = False,
+        subtle_cadence: bool = False,
+    ) -> None:
         self._check_stop()
         self._block_if_paused()
         self.buf.append(c)
         self._send_char(c)
-        self._sleep(self._char_delay(c))
-        self._think_pause(c)
+        factor = max(0.25, cadence_factor)
+        if fixed_cadence:
+            delay = self.base_char_delay
+        elif subtle_cadence:
+            delay = self.base_char_delay * random.uniform(0.82, 1.18)
+        else:
+            delay = self._char_delay(c)
+        self._sleep(delay / factor)
+        if allow_thinking:
+            self._think_pause(c)
 
     def _backspace(self, n: int) -> None:
         n = min(n, len(self.buf))
@@ -233,7 +299,7 @@ class HumanTyper:
 
     def _maybe_false_start(self) -> None:
         # Trigger only at plausible boundaries (start or after whitespace/newline)
-        if not self.buf or self.buf[-1].isspace():
+        if self.false_starts and (not self.buf or self.buf[-1].isspace()):
             if random.random() < self.s.false_start_chance:
                 word = random.choice(self.false_starts)
 
@@ -281,7 +347,7 @@ class HumanTyper:
             self.pending_fix = (mistake_pos, correct_char, fix_after)
             return wrong
 
-    def _maybe_apply_delayed_fix(self) -> None:
+    def _maybe_apply_delayed_fix(self, *, force: bool = False) -> None:
         if self.pending_fix is None:
             return
 
@@ -289,7 +355,7 @@ class HumanTyper:
 
         # Count how many chars exist after mistake position
         tail_len = len(self.buf) - (mistake_pos + 1)
-        if tail_len < fix_after:
+        if tail_len < fix_after and not force:
             return
 
         # Do a very human thing: pause, then backspace a bunch, fix, retype tail
@@ -311,6 +377,90 @@ class HumanTyper:
         # Done
         self.pending_fix = None
 
+    def _run_generated_actions(self, total_chars: int) -> None:
+        for index, c in enumerate(self.script, start=1):
+            self._check_stop()
+            self._block_if_paused()
+            if c != "\n":
+                self._maybe_false_start()
+
+            out_c = self._maybe_schedule_typo(c)
+            self._type_char(out_c)
+            if out_c != c and self.pending_fix is None:
+                self._sleep(random.uniform(0.10, 1.25))
+                self._backspace(1)
+                self._type_char(c)
+            self._maybe_apply_delayed_fix()
+            self._report_progress(index, total_chars)
+
+        self._maybe_apply_delayed_fix(force=True)
+        self._sleep(random.uniform(0.5, 3.0))
+
+    def _run_fixed_text(self, total_chars: int) -> None:
+        for index, c in enumerate(self.script, start=1):
+            self._type_char(c, allow_thinking=False, fixed_cadence=True)
+            self._report_progress(index, total_chars)
+
+    def _run_text_actions(self, total_chars: int, *, include_generated: bool = False) -> None:
+        current = 0
+        pace_factor = 1.0
+
+        def type_canonical(value: str) -> None:
+            nonlocal current
+            for character in value:
+                if include_generated:
+                    if character != "\n":
+                        self._maybe_false_start()
+                    output = self._maybe_schedule_typo(character)
+                    self._type_char(output, cadence_factor=pace_factor)
+                    if output != character and self.pending_fix is None:
+                        self._sleep(random.uniform(0.10, 1.25))
+                        self._backspace(1)
+                        self._type_char(character, cadence_factor=pace_factor)
+                    self._maybe_apply_delayed_fix()
+                else:
+                    self._type_char(
+                        character,
+                        cadence_factor=pace_factor,
+                        allow_thinking=False,
+                        subtle_cadence=True,
+                    )
+                current += 1
+                self._report_progress(current, total_chars)
+
+        def type_temporary(value: str) -> None:
+            for character in value:
+                self._type_char(
+                    character,
+                    cadence_factor=pace_factor,
+                    allow_thinking=False,
+                    subtle_cadence=True,
+                )
+
+        for action in self.compiled_script.actions:
+            self._check_stop()
+            self._block_if_paused()
+            if action.kind == ActionKind.TEXT:
+                type_canonical(action.text)
+            elif action.kind == ActionKind.PAUSE:
+                self._wait(action.milliseconds / 1000.0)
+            elif action.kind == ActionKind.MISTYPE:
+                type_temporary(action.wrong)
+                self._wait(action.milliseconds / 1000.0)
+                self._backspace(len(action.wrong))
+                type_canonical(action.correct)
+            elif action.kind == ActionKind.FALSE_START:
+                type_temporary(action.text)
+                self._wait(action.milliseconds / 1000.0)
+                self._backspace(len(action.text))
+            elif action.kind == ActionKind.KEY:
+                self._wait(action.milliseconds / 1000.0)
+                type_canonical(action.text)
+            elif action.kind == ActionKind.PACE:
+                pace_factor = action.factor
+        if include_generated:
+            self._maybe_apply_delayed_fix(force=True)
+
     def run(self) -> None:
         try:
             total_chars = len(self.script)
@@ -322,38 +472,14 @@ class HumanTyper:
                 self.countdown_callback(0.0)
 
             self.buf = []
-
-            i = 0
-            while i < len(self.script):
-                self._check_stop()
-                self._block_if_paused()
-                c = self.script[i]
-
-                # False starts at boundaries
-                if c != "\n":
-                    self._maybe_false_start()
-
-                # Possibly create a typo
-                out_c = self._maybe_schedule_typo(c)
-
-                # Type char (possibly wrong)
-                self._type_char(out_c)
-
-                # Immediate correction path (if we typed wrong and didn't schedule delayed)
-                if out_c != c and self.pending_fix is None:
-                    # Small pause like "oops"
-                    self._sleep(random.uniform(0.10, 1.25))
-                    self._backspace(1)
-                    self._type_char(c)
-
-                # Maybe apply delayed fix if it's time
-                self._maybe_apply_delayed_fix()
-
-                i += 1
-                self._report_progress(i, total_chars)
-
-            # End pause like the person is done
-            self._sleep(random.uniform(0.5, 3.0))
+            if self.playback_mode == PlaybackMode.TEXT_ACTIONS:
+                self._run_text_actions(total_chars)
+            elif self.playback_mode == PlaybackMode.BOTH:
+                self._run_text_actions(total_chars, include_generated=True)
+            elif self.playback_mode == PlaybackMode.OFF:
+                self._run_fixed_text(total_chars)
+            else:
+                self._run_generated_actions(total_chars)
             self._report_progress(total_chars, total_chars)
         except StopTyping:
             return

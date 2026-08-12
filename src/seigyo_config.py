@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "Seigyo"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.3.6"
 
 SHORTCUT_ACTIONS = {
     "start": ("Start sequence", "<ctrl>+<alt>+s"),

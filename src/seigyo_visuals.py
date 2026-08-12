@@ -19,8 +19,41 @@ from seigyo_engine import clamp
 class SoundManager:
     """Dependency-free player for Seigyo's bundled cinematic cues."""
 
-    def __init__(self, enabled: Callable[[], bool]) -> None:
+    def __init__(self, enabled: Callable[[], bool], preload: tuple[str, ...] = ()) -> None:
         self.enabled = enabled
+        self._macos_players: dict[str, object] = {}
+        if sys.platform == "darwin":
+            for cue in preload:
+                self._load_macos_player(cue)
+
+    def _load_macos_player(self, cue: str) -> object | None:
+        """Load, decode, and prime a cue before latency-sensitive playback."""
+        existing = self._macos_players.get(cue)
+        if existing is not None:
+            return existing
+        sound = resource_path(f"assets/sounds/{cue}.wav")
+        if not sound.exists():
+            return None
+        try:
+            import objc
+            from Foundation import NSURL
+
+            objc.loadBundle(
+                "AVFoundation",
+                globals(),
+                bundle_path="/System/Library/Frameworks/AVFoundation.framework",
+            )
+            player_class = objc.lookUpClass("AVAudioPlayer")
+            url = NSURL.fileURLWithPath_(str(sound))
+            player = player_class.alloc().initWithContentsOfURL_error_(url, None)
+            if isinstance(player, tuple):
+                player = player[0]
+            if player is None or not player.prepareToPlay():
+                return None
+            self._macos_players[cue] = player
+            return player
+        except Exception:
+            return None
 
     def play(self, cue: str) -> None:
         if not self.enabled():
@@ -28,23 +61,45 @@ class SoundManager:
         sound = resource_path(f"assets/sounds/{cue}.wav")
         if not sound.exists():
             return
+        if sys.platform == "darwin":
+            player = self._load_macos_player(cue)
+            if player is not None:
+                player.setCurrentTime_(0.0)
+                player.play()
+                return
+            # Keep a best-effort fallback for unusual systems where the native
+            # AVFoundation bridge is unavailable.
+            threading.Thread(target=self._play_macos_fallback, args=(sound,), daemon=True).start()
+            return
         threading.Thread(target=self._play_file, args=(sound,), daemon=True).start()
+
+    @staticmethod
+    def _play_macos_fallback(sound: Path) -> None:
+        try:
+            subprocess.run(
+                ["/usr/bin/afplay", str(sound)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError:
+            return
 
     @staticmethod
     def _play_file(sound: Path) -> None:
         try:
-            if sys.platform == "darwin":
-                command = ["afplay", str(sound)]
-            elif sys.platform.startswith("win"):
+            if sys.platform.startswith("win"):
                 import winsound
 
                 winsound.PlaySound(str(sound), winsound.SND_FILENAME | winsound.SND_ASYNC)
                 return
-            else:
+            elif not sys.platform == "darwin":
                 player = shutil.which("paplay") or shutil.which("aplay")
                 if not player:
                     return
                 command = [player, str(sound)]
+            else:
+                return
             subprocess.run(
                 command,
                 stdout=subprocess.DEVNULL,
@@ -82,6 +137,7 @@ class CinematicBoot(tk.Canvas):
         super().__init__(parent, bg=self.INK, highlightthickness=0, borderwidth=0)
         self.on_complete = on_complete
         self.started = time.monotonic()
+        self.completed = False
         self.place(x=0, y=0, relwidth=1, relheight=1)
         self.tk.call("raise", self._w)
         self._draw_frame()
@@ -208,8 +264,9 @@ class CinematicBoot(tk.Canvas):
         )
 
         if progress >= 1.0:
-            self.destroy()
-            self.on_complete()
+            if not self.completed:
+                self.completed = True
+                self.on_complete()
             return
         self.after(16, self._draw_frame)
 

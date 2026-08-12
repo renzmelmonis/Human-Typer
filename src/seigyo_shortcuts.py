@@ -280,6 +280,9 @@ class ShortcutSettingsDialog:
         self.closed = False
 
         self.window = tk.Toplevel(parent)
+        # Keep the native window unmapped until its final size and position are
+        # known; otherwise macOS briefly shows it at Tk's provisional origin.
+        self.window.withdraw()
         self.window.title("Seigyo — Global Shortcuts")
         self.window.geometry("560x475")
         self.window.resizable(False, False)
@@ -295,6 +298,7 @@ class ShortcutSettingsDialog:
         dialog_x = parent_x + max(0, (parent.winfo_width() - 560) // 2)
         dialog_y = parent_y + max(0, (parent.winfo_height() - 475) // 2)
         self.window.geometry(f"560x475+{dialog_x}+{dialog_y}")
+        self.window.deiconify()
         self.window.wait_visibility()
         self.window.lift()
         self.window.grab_set()

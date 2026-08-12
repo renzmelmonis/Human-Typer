@@ -61,11 +61,13 @@ def cinematic_sample(name: str, t: float, duration: float, wind: float) -> float
     sample = 0.0
 
     if name == "boot":
-        pad = envelope(t, duration, attack=0.55, release=0.55)
+        # Be clearly audible as soon as the first boot frame appears. The old
+        # 0.55 s attack plus a 0.28 s first bell sounded like playback latency.
+        pad = envelope(t, duration, attack=0.12, release=0.55)
         sample += sum(tone(frequency, t) for frequency in (82.41, 123.47, 164.81)) * 0.022 * pad
-        sample += chirp(t, 0.35, 2.35, 145, 920, 0.055)
+        sample += chirp(t, 0.02, 2.50, 145, 920, 0.055)
         sample += wind * math.sin(math.pi * min(1.0, t / duration)) * 0.028
-        for onset, frequency in ((0.28, 220), (0.91, 277.18), (1.55, 329.63), (2.18, 440)):
+        for onset, frequency in ((0.00, 220), (0.72, 277.18), (1.45, 329.63), (2.18, 440)):
             sample += bell(t, onset, frequency, 0.075, decay=6.2)
         sample += bell(t, 2.46, 783.99, 0.095, decay=3.6)
         sample += bell(t, 2.62, 1046.50, 0.078, decay=3.8)
